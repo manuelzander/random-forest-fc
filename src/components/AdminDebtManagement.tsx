@@ -9,37 +9,11 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { useToast } from '@/hooks/use-toast';
 import { PoundSterling, AlertCircle, TrendingUp, TrendingDown, Calendar, Users, CheckCircle, User, AlertTriangle, Pencil, Download } from 'lucide-react';
 import { format } from 'date-fns';
-import type { ScheduledGame, GameScheduleSignup, Guest } from '@/types';
+import { buildOverallDebt, type PlayerDebtSummary, type FinancialGame, type FinancialSignup, type FinancialPlayer, type FinancialGuest, type FinancialProfile } from '@/utils/overallDebt';
 import { fetchAllPages } from '@/lib/fetchAllPages';
 
 
-interface PlayerDebtSummary {
-  playerId?: string;
-  guestId?: string;
-  playerName: string;
-  isGuest: boolean;
-  isVerified: boolean;
-  totalDebt: number;
-  credit: number;
-  netBalance: number;
-  gamesOwed: Array<{
-    gameDate: string;
-    pitchSize: string;
-    isDropout: boolean;
-    costPerPlayer: number;
-    position: number;
-    signupDate: string;
-  }>;
-}
-
-const DEFAULT_GAME_COST = 93.6; // Default total cost per game to be split among players
-
-interface AdminDebtManagementProps {
-  /** When set, calculate debt from the archived signups of this season (read-only) */
-  archiveSeasonId?: string | null;
-}
-
-const AdminDebtManagement = ({ archiveSeasonId = null }: AdminDebtManagementProps) => {
+const AdminDebtManagement = () => {
   const { toast } = useToast();
   const [loading, setLoading] = useState(true);
   const [playerSummaries, setPlayerSummaries] = useState<PlayerDebtSummary[]>([]);
@@ -49,207 +23,22 @@ const AdminDebtManagement = ({ archiveSeasonId = null }: AdminDebtManagementProp
 
   useEffect(() => {
     fetchDebtData();
-  }, [archiveSeasonId]);
+  }, []);
 
   const fetchDebtData = async () => {
     setLoading(true);
     try {
-      // Fetch all scheduled games (live or archived season)
-      const { data: games, error: gamesError } = archiveSeasonId
-        ? await supabase
-            .from('archived_games_schedule')
-            .select('*')
-            .eq('season_id', archiveSeasonId)
-            .order('scheduled_at', { ascending: false })
-        : await supabase
-            .from('games_schedule')
-            .select('*')
-            .order('scheduled_at', { ascending: false });
-
-      if (gamesError) throw gamesError;
-
-      // Fetch all signups with player and guest details (paginated past the
-      // 1000-row default cap, which previously truncated recent signups).
-      // Archived signups have no FK relationships, so they're joined client-side.
-      let signupsData: any[] | null = null;
-
-      if (archiveSeasonId) {
-        const [signupRows, playersRes, guestsRes] = await Promise.all([
-          fetchAllPages((from, to) =>
-            supabase
-              .from('archived_games_schedule_signups')
-              .select('*')
-              .eq('season_id', archiveSeasonId)
-              .order('signed_up_at', { ascending: true })
-              .range(from, to)
-          ),
-          supabase.from('players').select('id, name, user_id'),
-          supabase.from('guests').select('id, name, credit'),
-        ]);
-
-        if (playersRes.error) throw playersRes.error;
-        if (guestsRes.error) throw guestsRes.error;
-
-        const playerMap = new Map((playersRes.data || []).map((p) => [p.id, p]));
-        const guestMap = new Map((guestsRes.data || []).map((g) => [g.id, g]));
-        signupsData = signupRows.map((s: any) => ({
-          ...s,
-          players: s.player_id ? playerMap.get(s.player_id) ?? null : null,
-          guests: s.guest_id ? guestMap.get(s.guest_id) ?? null : null,
-        }));
-      } else {
-        signupsData = await fetchAllPages((from, to) =>
-          supabase
-            .from('games_schedule_signups')
-            .select(`
-              *,
-              players:player_id (
-                id,
-                name,
-                user_id
-              ),
-              guests:guest_id (
-                id,
-                name,
-                credit
-              )
-            `)
-            .order('signed_up_at', { ascending: true })
-            .range(from, to)
-        );
-      }
-
-
-
-      // Fetch all verified player profiles for credit info
-      const { data: profiles, error: profilesError } = await supabase
-        .from('profiles')
-        .select('user_id, credit');
-
-      if (profilesError) throw profilesError;
-
-      // Create a map of user_id to credit
-      const creditMap = new Map(profiles?.map(p => [p.user_id, p.credit]) || []);
-
-      // Helper to normalize guest names
-      const normalize = (s?: string) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-
-      // Fetch all guests to build a canonical name->guest mapping
-      const { data: guestsList, error: guestsError } = await supabase
-        .from('guests')
-        .select('id, name, credit');
-      
-      if (guestsError) throw guestsError;
-
-      const nameToGuest = new Map<string, { id: string; name: string; credit: number }>();
-      guestsList?.forEach(g => {
-        nameToGuest.set(normalize(g.name), { id: g.id, name: g.name, credit: Number(g.credit || 0) });
-      });
-
-      // Build supplemental mapping from signups that have guest_id (covers name variations)
-      const signupNameToId = new Map<string, string>();
-      (signupsData || []).forEach((s: any) => {
-        if (s.is_guest && s.guest_id) {
-          const nm = normalize(s.guests?.name || s.guest_name || '');
-          if (nm && !signupNameToId.has(nm)) signupNameToId.set(nm, s.guest_id);
-        }
-      });
-
-      // Calculate debt per player/guest
-      const debtMap = new Map<string, PlayerDebtSummary>();
-
-      games?.forEach((game: ScheduledGame) => {
-        const gameSignups = (signupsData || []).filter(
-          (s: any) => s.game_schedule_id === game.id
-        );
-
-        // Determine pitch capacity
-        const pitchCapacity = game.pitch_size === 'small' ? 12 : 14;
-
-        gameSignups.forEach((signup: any, index: number) => {
-          const position = index + 1;
-          const isWithinCapacity = position <= pitchCapacity;
-          
-          // Only top 12/14 players (by signup position) owe debt
-          const owesDebt = position <= pitchCapacity;
-
-          if (owesDebt) {
-          const isGuest = signup.is_guest || false;
-          const playerId = isGuest ? signup.guest_id : signup.player_id;
-          const rawGuestName = isGuest 
-            ? (signup.guests?.name || signup.guest_name || 'Unknown Guest')
-            : (signup.players?.name || 'Unknown Player');
-          
-          // Skip if playerName is null or undefined (data integrity issue)
-          if (!rawGuestName || rawGuestName === null) {
-            console.warn('Skipping signup with null player name:', signup.id);
-            return;
-          }
-          
-          // Canonicalize guest identification
-          let canonicalGuestId = playerId;
-          let canonicalGuestName = rawGuestName;
-          let canonicalCredit = 0;
-          
-          if (isGuest) {
-            const nm = normalize(rawGuestName);
-            const mapped = nameToGuest.get(nm);
-            const mappedIdFromSignups = signupNameToId.get(nm);
-            
-            // Use the most authoritative guest ID we can find
-            canonicalGuestId = signup.guest_id || mapped?.id || mappedIdFromSignups;
-            // Prefer the saved guest name if available
-            canonicalGuestName = mapped?.name || rawGuestName;
-            canonicalCredit = signup.guests?.credit ?? mapped?.credit ?? 0;
-          } else {
-            canonicalCredit = creditMap.get(signup.players?.user_id) || 0;
-          }
-          
-          const key = isGuest 
-            ? (canonicalGuestId ? `guest-${canonicalGuestId}` : `guest-${normalize(rawGuestName)}`)
-            : `player-${playerId}`;
-
-            // Calculate cost per player based on pitch capacity
-            const gameCost = (game as any).total_cost ?? DEFAULT_GAME_COST;
-            const costPerPlayer = gameCost / pitchCapacity;
-
-            if (!debtMap.has(key)) {
-              debtMap.set(key, {
-                playerId: isGuest ? undefined : playerId,
-                guestId: isGuest ? canonicalGuestId : undefined,
-                playerName: canonicalGuestName,
-                isGuest,
-                isVerified: !isGuest && !!signup.players?.user_id,
-                totalDebt: 0,
-                credit: Number(canonicalCredit),
-                netBalance: 0,
-                gamesOwed: []
-              });
-            }
-
-            const summary = debtMap.get(key)!;
-            summary.totalDebt += costPerPlayer;
-            summary.gamesOwed.push({
-              gameDate: game.scheduled_at,
-              pitchSize: game.pitch_size || 'big',
-              isDropout: signup.last_minute_dropout === true,
-              costPerPlayer: costPerPlayer,
-              position: position,
-              signupDate: signup.signed_up_at
-            });
-          }
-        });
-      });
-
-      // Calculate net balance for each player
-      const summaries = Array.from(debtMap.values()).map(summary => ({
-        ...summary,
-        netBalance: summary.credit - summary.totalDebt
-      }));
-
-      // Sort by net balance (most negative first)
-      summaries.sort((a, b) => a.netBalance - b.netBalance);
-
+      const [liveGames, archivedGames, liveSignups, archivedSignups, players, guests, profiles] = await Promise.all([
+        fetchAllPages<FinancialGame>((from, to) => supabase.from('games_schedule').select('id, scheduled_at, pitch_size, total_cost').order('id').range(from, to)),
+        fetchAllPages<FinancialGame>((from, to) => supabase.from('archived_games_schedule').select('id, scheduled_at, pitch_size, total_cost').order('id').range(from, to)),
+        fetchAllPages<FinancialSignup>((from, to) => supabase.from('games_schedule_signups').select('id, game_schedule_id, player_id, guest_id, guest_name, is_guest, signed_up_at, last_minute_dropout').order('id').range(from, to)),
+        fetchAllPages<FinancialSignup>((from, to) => supabase.from('archived_games_schedule_signups').select('id, game_schedule_id, player_id, guest_id, guest_name, is_guest, signed_up_at, last_minute_dropout').order('id').range(from, to)),
+        fetchAllPages<FinancialPlayer>((from, to) => supabase.from('players').select('id, name, user_id').order('id').range(from, to)),
+        fetchAllPages<FinancialGuest>((from, to) => supabase.from('guests').select('id, name, credit, claimed_by').order('id').range(from, to)),
+        fetchAllPages<FinancialProfile>((from, to) => supabase.from('profiles').select('user_id, credit, display_name').order('id').range(from, to)),
+      ]);
+      const summaries = buildOverallDebt([...liveGames, ...archivedGames], [...liveSignups, ...archivedSignups], players, guests, profiles);
+      setSelectedPlayer(current => current ? summaries.find(summary => summary.key === current.key) || null : null);
       setPlayerSummaries(summaries);
       console.log('Debt data loaded successfully:', summaries.length, 'entries');
     } catch (error) {
@@ -266,31 +55,16 @@ const AdminDebtManagement = ({ archiveSeasonId = null }: AdminDebtManagementProp
 
   const updateCredit = async (summary: PlayerDebtSummary, newCredit: number) => {
     try {
-      if (summary.isGuest && summary.guestId) {
-        // Update guest credit
-        const { error } = await supabase
-          .from('guests')
-          .update({ credit: newCredit })
-          .eq('id', summary.guestId);
-        
-        if (error) throw error;
-      } else if (summary.playerId) {
-        // Update player profile credit
-        const { data: player } = await supabase
-          .from('players')
-          .select('user_id')
-          .eq('id', summary.playerId)
-          .single();
-
-        if (player?.user_id) {
-          const { error } = await supabase
-            .from('profiles')
-            .update({ credit: newCredit })
-            .eq('user_id', player.user_id);
-          
-          if (error) throw error;
-        }
-      }
+      if (!Number.isFinite(newCredit) || !summary.canEditCredit) throw new Error('Invalid credit update');
+      const request = summary.isGuest && summary.guestId
+        ? supabase.from('guests').update({ credit: newCredit }).eq('id', summary.guestId).select('id')
+        : summary.userId
+          ? supabase.from('profiles').update({ credit: newCredit }).eq('user_id', summary.userId).select('id')
+          : null;
+      if (!request) throw new Error('No saved credit account');
+      const { data, error } = await request;
+      if (error) throw error;
+      if (!data?.length) throw new Error('Credit was not saved');
 
       toast({
         title: "Success",
@@ -298,7 +72,7 @@ const AdminDebtManagement = ({ archiveSeasonId = null }: AdminDebtManagementProp
       });
 
       setEditingCredit(null);
-      fetchDebtData();
+      await fetchDebtData();
     } catch (error) {
       console.error('Error updating credit:', error);
       toast({
@@ -333,13 +107,13 @@ const AdminDebtManagement = ({ archiveSeasonId = null }: AdminDebtManagementProp
     rows.push(['TOTAL', '', playerSummaries.length, totals.debt.toFixed(2), totals.credit.toFixed(2), totals.netBalance.toFixed(2)]);
     
     const csvContent = [headers, ...rows]
-      .map(row => row.map(cell => `"${cell}"`).join(','))
+      .map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))
       .join('\n');
     
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
-    link.download = `player-debt-credit-${format(new Date(), 'yyyy-MM-dd')}.csv`;
+    link.download = `player-debt-credit-all-seasons-${format(new Date(), 'yyyy-MM-dd')}.csv`;
     link.click();
     URL.revokeObjectURL(link.href);
     
@@ -368,7 +142,7 @@ const AdminDebtManagement = ({ archiveSeasonId = null }: AdminDebtManagementProp
     rows.push(['Net Balance', '', player.netBalance.toFixed(2), '', '', '']);
     
     const csvContent = [headers, ...rows]
-      .map(row => row.map(cell => `"${cell}"`).join(','))
+      .map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))
       .join('\n');
     
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -425,7 +199,7 @@ const AdminDebtManagement = ({ archiveSeasonId = null }: AdminDebtManagementProp
               £{totals.credit.toFixed(2)}
             </div>
             <p className="text-xs text-muted-foreground mt-1 hidden sm:block">
-              Available balance
+              Recorded credit
             </p>
           </CardContent>
         </Card>
@@ -454,7 +228,7 @@ const AdminDebtManagement = ({ archiveSeasonId = null }: AdminDebtManagementProp
           <div className="flex items-center justify-between">
             <CardTitle className="card-header-glass-title">
               <PoundSterling className="card-header-glass-icon h-5 w-5" />
-              Player Debt & Credit
+              <span>Player Debt & Credit <span className="ml-2 text-xs font-normal normal-case text-muted-foreground">All seasons</span></span>
             </CardTitle>
             <Button size="sm" onClick={exportToCSV} className="bg-primary hover:bg-primary/90">
               <Download className="h-4 w-4 sm:mr-2" />
@@ -466,7 +240,7 @@ const AdminDebtManagement = ({ archiveSeasonId = null }: AdminDebtManagementProp
           {playerSummaries.length === 0 ? (
             <div className="empty-tile">
             <p className="text-center text-muted-foreground">
-              No debt entries found.
+              No debt or credit entries found.
             </p>
             </div>
           ) : (
@@ -483,22 +257,22 @@ const AdminDebtManagement = ({ archiveSeasonId = null }: AdminDebtManagementProp
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {playerSummaries.map((summary, index) => {
-                    const key = `${summary.isGuest ? 'guest' : 'player'}-${summary.guestId || summary.playerId || index}`;
+                  {playerSummaries.map((summary) => {
+                    const key = summary.key;
                     const isEditing = editingCredit?.id === key;
                     
                     return (
                       <TableRow key={key}>
                         <TableCell className="font-medium">
-                          <button
+                          <Button variant="ghost" size="sm"
                             onClick={() => {
                               setSelectedPlayer(summary);
                               setIsDetailsOpen(true);
                             }}
-                            className="cursor-pointer font-medium text-foreground transition-colors hover:text-primary"
+                            className="h-auto p-0 text-left whitespace-normal font-medium text-foreground hover:bg-transparent hover:text-primary"
                           >
                             {summary.playerName}
-                          </button>
+                          </Button>
                         </TableCell>
                         <TableCell>
                           <div className="flex gap-1">
@@ -553,18 +327,18 @@ const AdminDebtManagement = ({ archiveSeasonId = null }: AdminDebtManagementProp
                                 Cancel
                               </Button>
                             </div>
-                          ) : archiveSeasonId ? (
+                          ) : !summary.canEditCredit ? (
                             <span className="font-medium text-primary px-2 py-1">
                               £{summary.credit.toFixed(2)}
                             </span>
                           ) : (
-                            <button
+                            <Button variant="ghost" size="sm"
                               onClick={() => setEditingCredit({ id: key, value: summary.credit.toString() })}
                               className="inline-flex items-center gap-1.5 font-medium text-primary hover:bg-primary/10 px-2 py-1 rounded transition-colors group"
                             >
                               £{summary.credit.toFixed(2)}
                               <Pencil className="h-3 w-3 opacity-40 group-hover:opacity-100 transition-opacity" />
-                            </button>
+                            </Button>
                           )}
                         </TableCell>
                         <TableCell className={`text-right font-bold ${summary.netBalance >= 0 ? 'text-primary' : 'text-destructive'}`}>
@@ -668,8 +442,8 @@ const AdminDebtManagement = ({ archiveSeasonId = null }: AdminDebtManagementProp
                         <TableRow key={index} className={game.isDropout ? 'bg-destructive/10 border-destructive/30' : ''}>
                           <TableCell className={`font-medium text-xs ${game.isDropout ? 'text-destructive' : 'text-muted-foreground'}`}>
                             <span className={game.isDropout ? 'line-through' : ''}>
-                              <span className="sm:hidden">{format(new Date(game.gameDate), 'M/d h:mm a')}</span>
-                              <span className="hidden sm:inline">{format(new Date(game.gameDate), 'MMM d, h:mm a')}</span>
+                              <span className="sm:hidden">{format(new Date(game.gameDate), 'M/d/yy h:mm a')}</span>
+                              <span className="hidden sm:inline">{format(new Date(game.gameDate), 'MMM d, yyyy h:mm a')}</span>
                             </span>
                           </TableCell>
                           <TableCell className="hidden sm:table-cell">

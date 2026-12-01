@@ -126,7 +126,7 @@ const Admin = () => {
           </TabsContent>
 
           <TabsContent value="debt">
-            <AdminDebtManagement archiveSeasonId={archiveSeasonId} />
+            <AdminDebtManagement />
           </TabsContent>
 
           <TabsContent value="news">
