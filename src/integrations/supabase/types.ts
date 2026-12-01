@@ -32,6 +32,7 @@ export type Database = {
           updated_at: string
           youtube_url: string | null
         }
+        ComputedFields: never
         Insert: {
           bibs_player?: string | null
           created_at: string
@@ -90,6 +91,7 @@ export type Database = {
           total_cost: number
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at: string
           created_by: string
@@ -140,6 +142,7 @@ export type Database = {
           season_id: string
           signed_up_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at: string
           created_by_user_id?: string | null
@@ -192,6 +195,7 @@ export type Database = {
           voted_player_id: string | null
           voter_player_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           game_schedule_id: string
@@ -235,6 +239,7 @@ export type Database = {
           updated_at: string
           youtube_url: string | null
         }
+        ComputedFields: never
         Insert: {
           bibs_player?: string | null
           created_at?: string
@@ -304,6 +309,7 @@ export type Database = {
           total_cost: number
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           created_by: string
@@ -351,6 +357,7 @@ export type Database = {
           player_id: string | null
           signed_up_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           created_by_user_id?: string | null
@@ -410,6 +417,7 @@ export type Database = {
           phone: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           claimed_by?: string | null
           created_at?: string
@@ -441,6 +449,7 @@ export type Database = {
           voted_player_id: string
           voter_player_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           game_schedule_id: string
@@ -491,6 +500,7 @@ export type Database = {
           title: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           author_id: string
           content?: string | null
@@ -522,6 +532,7 @@ export type Database = {
           updated_at: string
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           avatar_url?: string | null
           badges?: Json | null
@@ -560,6 +571,7 @@ export type Database = {
           user_id: string
           years_playing: number | null
         }
+        ComputedFields: never
         Insert: {
           bio?: string | null
           created_at?: string
@@ -602,6 +614,7 @@ export type Database = {
           started_on: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           ended_on?: string | null
@@ -629,6 +642,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -680,12 +694,12 @@ export type Database = {
         }[]
       }
       get_current_user_role: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: Database["public"]["Enums"]["app_role"]
       }
       get_mvp_vote_state: { Args: { _game_schedule_id: string }; Returns: Json }
       get_player_achievements: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           avatar_url: string
           draws: number
@@ -703,7 +717,7 @@ export type Database = {
         }[]
       }
       get_player_stats: {
-        Args: never
+        Args: Record<PropertyKey, never>
         Returns: {
           avatar_url: string
           draws: number
